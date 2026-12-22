@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nuova Scheda — Aegis Browser</title>
+<meta name="aegis-page" content="newtab">
+<style>
+  :root {
+    --bg1: #0b0d14;
+    --card: rgba(16, 19, 28, 0.62);
+    --card-border: rgba(255, 255, 255, 0.14);
+    --accent: {{ACCENT_HEX}};
+    --text: #f3f5fa;
+    --muted: #cbd2e2;
+    --good: #34d399;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    overflow: hidden;
+    user-select: none;
+    background-color: #0b0d14;
+    background-image: {{BACKGROUND_CSS}};
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: {{SCRIM_CSS}};
+    pointer-events: none;
+    z-index: 0;
+  }
+  .page {
+    position: relative;
+    z-index: 1;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 36px 48px 28px;
+    max-width: 1180px;
+    margin: 0 auto;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 24px;
+    min-height: 76px;
+  }
+  .stats {
+    display: flex;
+    gap: 26px;
+    flex-wrap: wrap;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    padding: 12px 20px;
+    border-radius: 14px;
+    backdrop-filter: blur(8px);
+  }
+  .stat { min-width: 105px; }
+  .stat-val { font-size: 28px; font-weight: 700; letter-spacing: -0.8px; line-height: 1.08; }
+  .stat-val.accent { color: var(--accent); }
+  .stat-val.purple { color: var(--purple); }
+  .stat-val.green { color: var(--good); }
+  .stat-lbl { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .clock {
+    text-align: right;
+    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
+  }
+  .time { font-size: 56px; font-weight: 300; letter-spacing: -2px; line-height: 1; }
+  .date { font-size: 13px; color: var(--muted); margin-top: 6px; text-transform: capitalize; }
+  .center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+    margin-top: -20px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55); }
+  .shield-icon {
+    width: 44px; height: 44px; border-radius: 12px;
+    background: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    font-size: 22px;
+  }
+  .brand h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.5px; }
+  .brand span {
+    font-size: 11px; font-weight: 700; color: var(--good);
+    background: rgba(16, 19, 28, 0.72);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    padding: 3px 9px; border-radius: 99px; margin-left: 6px; vertical-align: middle;
+  }
+  .search-wrap { width: 100%; max-width: 620px; position: relative; }
+  .search-input {
+    width: 100%;
+    padding: 15px 54px 15px 22px;
+    border-radius: 999px;
+    border: 1px solid var(--card-border);
+    background: rgba(16, 19, 28, 0.72);
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+    backdrop-filter: blur(10px);
+    transition: border-color .15s, background .15s;
+  }
+  .search-input:focus { border-color: var(--accent); background: rgba(16, 19, 28, 0.88); }
+  .search-input::placeholder { color: #aeb6c8; }
+  .search-btn {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    width: 36px; height: 36px; border-radius: 50%; border: none;
+    background: var(--accent); color: white; font-size: 15px; cursor: pointer;
+  }
+  .shortcuts {
+    display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; max-width: 780px;
+  }
+  .tile {
+    width: 98px; padding: 14px 8px; border-radius: 14px;
+    background: var(--card); border: 1px solid var(--card-border);
+    text-decoration: none; color: var(--text);
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    backdrop-filter: blur(8px);
+    transition: transform .12s, background .12s, border-color .12s;
+  }
+  .tile:hover {
+    transform: translateY(-2px);
+    background: rgba(255, 255, 255, 0.14);
+    border-color: var(--accent);
+  }
+  .tile-badge {
+    width: 38px; height: 38px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 16px; color: #fff;
+  }
+  .tile-lbl {
+    font-size: 12px; color: #e2e7f2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px;
+  }
+  .bottom {
+    display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    font-size: 12px; color: var(--muted);
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--card); border: 1px solid var(--card-border);
+    padding: 8px 14px; border-radius: 999px; backdrop-filter: blur(8px);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="scrim"></div>
+<div class="page">
+  <div class="top">
+    <div class="stats {{STATS_CLASS}}">
+      <div class="stat">
+        <div class="stat-val accent">{{TOTAL_BLOCKED}}</div>
+        <div class="stat-lbl">Tracker e pubblicità bloccati</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val purple">{{DATA_SAVED}}</div>
+        <div class="stat-lbl">Banda risparmiata</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val green">{{RULES_COUNT}}</div>
+        <div class="stat-lbl">Regole scudo attive</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">{{RAM_MB}} MB</div>
+        <div class="stat-lbl">RAM shell browser</div>
+      </div>
+    </div>
+    <div class="clock {{CLOCK_CLASS}}">
+      <div class="time" id="clock">--:--</div>
+      <div class="date" id="date"></div>
+    </div>
+  </div>
+
+  <div class="center">
+    <div class="brand">
+      <div class="shield-icon">🛡</div>
+      <h1>Aegis <span>v2 SICURO</span></h1>
+    </div>
+
+    <form class="search-wrap" id="search-form">
+      <input class="search-input" id="q" type="text" placeholder="Cerca in privato con {{ENGINE_NAME}} o scrivi un indirizzo..." autofocus autocomplete="off">
+      <button class="search-btn" type="submit" title="Cerca">→</button>
+    </form>
+
+    <div class="shortcuts {{SHORTCUTS_CLASS}}">
+      {{SHORTCUTS_HTML}}
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="pill"><span class="dot"></span> Scudi Aegis ATTIVI · HTTPS · Anti-Fingerprint · DPAPI</div>
+    <div class="pill">Sospensione schede: {{AUTO_SLEEP}} · 🎨 Clicca Personalizza in alto per lo sfondo</div>
+  </div>
+</div>
+
+<script>
+  const searchTemplate = "{{SEARCH_TEMPLATE}}";
+  function updateClock() {
+    const now = new Date();
+    const clk = document.getElementById('clock');
+    const dt = document.getElementById('date');
+    if (clk) clk.textContent = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    if (dt) dt.textContent = now.toLocaleDateString('it-IT', { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  updateClock();
+  setInterval(updateClock, 15000);
+
+  document.getElementById('search-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+    const raw = document.getElementById('q').value.trim();
+    if (!raw) return;
+    if (/^https?:\/\//i.test(raw)) {
+      window.location.href = raw;
+    } else if (/^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(raw) && !raw.includes(' ')) {
+      window.location.href = 'https://' + raw;
+    } else {
+      window.location.href = searchTemplate.replace('{q}', encodeURIComponent(raw));
+    }
+  });
+</script>
+</body>
+</html>
