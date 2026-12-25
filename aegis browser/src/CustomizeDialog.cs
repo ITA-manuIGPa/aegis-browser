@@ -40,9 +40,9 @@ namespace AegisBrowser
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
-            Size = new Size(520, 610);
+            Size = new Size(520, 720);
 
-            int y = 16;
+            int y = 14;
             Label title = new Label
             {
                 Text = "🎨 Personalizza Tema, Sfondo e Nuova Scheda",
@@ -52,7 +52,29 @@ namespace AegisBrowser
                 AutoSize = true
             };
             Controls.Add(title);
-            y += 36;
+            y += 32;
+
+            // --- Preset tema scuro ---
+            Controls.Add(new Label
+            {
+                Text = "Tema interfaccia:",
+                Location = new Point(20, y + 4),
+                AutoSize = true,
+                ForeColor = Muted
+            });
+            ComboBox cboTheme = new ComboBox
+            {
+                Location = new Point(150, y),
+                Size = new Size(200, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Surface,
+                ForeColor = TextCol
+            };
+            cboTheme.Items.AddRange(new object[] { "Midnight", "OLED Black", "Nord", "Graphite", "Purple Haze" });
+            int tIdx = cboTheme.Items.IndexOf(store.Settings.ThemePreset ?? "Midnight");
+            cboTheme.SelectedIndex = tIdx >= 0 ? tIdx : 0;
+            Controls.Add(cboTheme);
+            y += 34;
 
             // --- Colore accento ---
             Controls.Add(new Label
@@ -147,7 +169,29 @@ namespace AegisBrowser
             };
             UpdateWallpaperLabel();
             Controls.Add(_lblWallpaperStatus);
-            y += 28;
+            y += 22;
+
+            Label lblDim = new Label
+            {
+                Text = "Oscuramento sfondo: " + store.Settings.WallpaperDimPercent + "%",
+                Location = new Point(20, y + 4),
+                AutoSize = true,
+                ForeColor = Muted
+            };
+            Controls.Add(lblDim);
+            TrackBar tbDim = new TrackBar
+            {
+                Location = new Point(190, y - 2),
+                Size = new Size(280, 30),
+                Minimum = 0,
+                Maximum = 85,
+                TickFrequency = 15,
+                Value = Math.Max(0, Math.Min(85, store.Settings.WallpaperDimPercent)),
+                BackColor = Bg
+            };
+            tbDim.Scroll += (s, e) => lblDim.Text = "Oscuramento sfondo: " + tbDim.Value + "%";
+            Controls.Add(tbDim);
+            y += 34;
 
             // --- Visibilità elementi ---
             Controls.Add(new Label
@@ -162,7 +206,9 @@ namespace AegisBrowser
             CheckBox chkClock = MakeCheck("Mostra orologio e data nella Nuova Scheda", store.Settings.ShowNewTabClock, 20, y); y += 24;
             CheckBox chkStats = MakeCheck("Mostra statistiche AdBlock e RAM nella Nuova Scheda", store.Settings.ShowNewTabStats, 20, y); y += 24;
             CheckBox chkShortcuts = MakeCheck("Mostra scorciatoie siti nella Nuova Scheda", store.Settings.ShowNewTabShortcuts, 20, y); y += 24;
-            CheckBox chkBmBar = MakeCheck("Mostra barra dei preferiti", store.Settings.ShowBookmarksBar, 20, y); y += 30;
+            CheckBox chkBmBar = MakeCheck("Mostra barra dei preferiti", store.Settings.ShowBookmarksBar, 20, y); y += 24;
+            CheckBox chkStatus = MakeCheck("Mostra barra di stato in basso", store.Settings.ShowStatusBar, 20, y); y += 24;
+            CheckBox chkAutoDark = MakeCheck("Modalità scura automatica sui siti chiari (sperimentale)", store.Settings.AutoDarkMode, 20, y); y += 28;
 
             // --- Gestione scorciatoie ---
             Controls.Add(new Label
@@ -226,12 +272,16 @@ namespace AegisBrowser
             btnSave.Font = new Font("Segoe UI", 9.2f, FontStyle.Bold);
             btnSave.Click += (s, e) =>
             {
+                store.Settings.ThemePreset = cboTheme.SelectedItem != null ? cboTheme.SelectedItem.ToString() : "Midnight";
                 store.Settings.AccentColorHex = _selectedAccentHex;
                 store.Settings.WallpaperFileName = _selectedWallpaperFile;
+                store.Settings.WallpaperDimPercent = tbDim.Value;
                 store.Settings.ShowNewTabClock = chkClock.Checked;
                 store.Settings.ShowNewTabStats = chkStats.Checked;
                 store.Settings.ShowNewTabShortcuts = chkShortcuts.Checked;
                 store.Settings.ShowBookmarksBar = chkBmBar.Checked;
+                store.Settings.ShowStatusBar = chkStatus.Checked;
+                store.Settings.AutoDarkMode = chkAutoDark.Checked;
                 store.Settings.NewTabShortcuts = _shortcutsDraft;
                 store.SaveSettings();
                 DialogResult = DialogResult.OK;

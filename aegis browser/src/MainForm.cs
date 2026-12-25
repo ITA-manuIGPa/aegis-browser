@@ -40,22 +40,30 @@ namespace AegisBrowser
 
     public class MainForm : Form
     {
-        // Brave-inspired dark palette
-        private static readonly Color ColBgDark = Color.FromArgb(16, 18, 26);
-        private static readonly Color ColToolbar = Color.FromArgb(24, 27, 38);
-        private static readonly Color ColSurface = Color.FromArgb(35, 39, 54);
-        private static readonly Color ColTabActive = Color.FromArgb(28, 32, 46);
-        private static readonly Color ColTabInactive = Color.FromArgb(16, 18, 26);
+        // Dynamic dark theme palette (updated by ThemePreset)
+        private static Color ColBgDark = Color.FromArgb(16, 18, 26);
+        private static Color ColToolbar = Color.FromArgb(24, 27, 38);
+        private static Color ColSurface = Color.FromArgb(35, 39, 54);
+        private static Color ColTabActive = Color.FromArgb(28, 32, 46);
+        private static Color ColTabInactive = Color.FromArgb(16, 18, 26);
         private static Color ColAccent = Color.FromArgb(251, 84, 43);
         private static readonly Color ColGood = Color.FromArgb(52, 211, 153);
         private static readonly Color ColWarn = Color.FromArgb(251, 191, 36);
         private static readonly Color ColBad = Color.FromArgb(248, 113, 113);
         private static readonly Color ColText = Color.FromArgb(240, 243, 250);
         private static readonly Color ColMuted = Color.FromArgb(150, 160, 182);
-        private static readonly Color ColBorder = Color.FromArgb(44, 49, 68);
+        private static Color ColBorder = Color.FromArgb(44, 49, 68);
+        private static readonly byte[] EmptyJsonBytes = System.Text.Encoding.UTF8.GetBytes("{}");
 
         [DllImport("kernel32.dll")]
         private static extern bool SetProcessWorkingSetSize(IntPtr process, int minSize, int maxSize);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int WM_SETICON = 0x0080;
+        private Icon _appIcon;
+        private Icon _appIconSmall;
 
         private readonly bool _incognito;
         private readonly string _initialUrl;
@@ -103,9 +111,16 @@ namespace AegisBrowser
         private Panel _divider;
         private Label _lblStatus;
         private Timer _maintenanceTimer;
+        private ToolTip _toolTip;
+        private Panel _sp1;
+        private Panel _sp2;
+        private Panel _spL;
+        private Panel _spR;
 
         // Fullscreen state (true monitor-wide fullscreen for YouTube/video + F11)
         private bool _isFullScreen;
+        private bool _exitCleanupDone;
+        private bool _exitCleanupRunning;
         private FormWindowState _prevWindowState;
         private FormBorderStyle _prevBorderStyle;
         private Rectangle _prevBounds;
@@ -121,7 +136,7 @@ namespace AegisBrowser
             _newTabTemplatePath = Path.Combine(_baseDir, "assets", "newtab.html");
 
             _store = new DataStore();
-            ColAccent = CustomizeDialog.ParseHex(_store.Settings.AccentColorHex);
+            ApplyThemeColors(_store.Settings.ThemePreset, _store.Settings.AccentColorHex);
             _shields = new ShieldEngine(_blocklistPath, _store.RemoteBlocklistPath, _store.Settings);
             RefreshPrivacyScript();
 
@@ -140,13 +155,11 @@ namespace AegisBrowser
             BackColor = ColBgDark;
             ForeColor = ColText;
             KeyPreview = true;
-            try
-            {
-                string icoPath = Path.Combine(_baseDir, "assets", "aegis_tiger.ico");
-                if (File.Exists(icoPath)) Icon = new Icon(icoPath);
-                else Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            }
-            catch { }
+            LoadAppIcons();
+            ApplyAppIconToWindow();
+
+            // Persist custom icon across handle recreation (fullscreen, DWM, etc.)
+            HandleCreated += (s, e) => ApplyAppIconToWindow();
 
             BuildUI();
             KeyDown += OnGlobalKeyDown;
@@ -208,7 +221,8 @@ namespace AegisBrowser
                 Dock = DockStyle.Bottom,
                 Height = 22,
                 BackColor = ColBgDark,
-                Padding = new Padding(10, 2, 10, 2)
+                Padding = new Padding(10, 2, 10, 2),
+                Visible = _store.Settings.ShowStatusBar
             };
             _lblStatus = new Label
             {
@@ -271,9 +285,15 @@ namespace AegisBrowser
                 }
             };
 
-            _btnHome = MakeNavButton("⌂", 30, "Nuova Scheda Home");
+            _btnHome = MakeNavButton("⌂", 30, "Home");
             _btnHome.Dock = DockStyle.Left;
-            _btnHome.Click += (s, e) => { if (_activeTab != null) ShowNewTabPage(_activeTab); };
+            _btnHome.Click += (s, e) =>
+            {
+                if (_activeTab == null) return;
+                string home = string.IsNullOrWhiteSpace(_store.Settings.HomePageUrl) ? "aegis://newtab" : _store.Settings.HomePageUrl.Trim();
+                if (home.Equals("aegis://newtab", StringComparison.OrdinalIgnoreCase)) ShowNewTabPage(_activeTab);
+                else NavigateTab(_activeTab, home);
+            };
 
             _btnSettings = MakeNavButton("⚙", 32, "Impostazioni");
             _btnSettings.Dock = DockStyle.Right;
@@ -283,7 +303,7 @@ namespace AegisBrowser
             _btnCustomize.Dock = DockStyle.Right;
             _btnCustomize.Click += (s, e) => OpenCustomizeDialog();
 
-            Panel sp1 = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
+            _sp1 = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
 
             _btnShields = new Button
             {
@@ -300,7 +320,7 @@ namespace AegisBrowser
             _btnShields.FlatAppearance.BorderSize = 1;
             _btnShields.Click += (s, e) => OpenShieldsPopup();
 
-            Panel sp2 = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
+            _sp2 = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
 
             _btnHistory = MakeNavButton("◷", 30, "Cronologia (Ctrl+H)");
             _btnHistory.Dock = DockStyle.Right;
@@ -314,8 +334,8 @@ namespace AegisBrowser
             _btnBookmark.Dock = DockStyle.Right;
             _btnBookmark.Click += (s, e) => AddCurrentPageBookmark();
 
-            Panel spL = new Panel { Dock = DockStyle.Left, Width = 6, BackColor = ColToolbar };
-            Panel spR = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
+            _spL = new Panel { Dock = DockStyle.Left, Width = 6, BackColor = ColToolbar };
+            _spR = new Panel { Dock = DockStyle.Right, Width = 5, BackColor = ColToolbar };
 
             _urlBoxWrap = new Panel
             {
@@ -358,16 +378,16 @@ namespace AegisBrowser
             _urlBoxWrap.Controls.Add(_lblSecurity);
 
             _navBar.Controls.Add(_urlBoxWrap);
-            _navBar.Controls.Add(spR);
+            _navBar.Controls.Add(_spR);
             _navBar.Controls.Add(_btnBookmark);
             _navBar.Controls.Add(_btnDownloads);
             _navBar.Controls.Add(_btnHistory);
-            _navBar.Controls.Add(sp2);
+            _navBar.Controls.Add(_sp2);
             _navBar.Controls.Add(_btnShields);
-            _navBar.Controls.Add(sp1);
+            _navBar.Controls.Add(_sp1);
             _navBar.Controls.Add(_btnCustomize);
             _navBar.Controls.Add(_btnSettings);
-            _navBar.Controls.Add(spL);
+            _navBar.Controls.Add(_spL);
             _navBar.Controls.Add(_btnHome);
             _navBar.Controls.Add(_btnReload);
             _navBar.Controls.Add(_btnForward);
@@ -450,7 +470,8 @@ namespace AegisBrowser
             };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = ColSurface;
-            new ToolTip().SetToolTip(b, tooltip);
+            if (_toolTip == null) _toolTip = new ToolTip();
+            _toolTip.SetToolTip(b, tooltip);
             return b;
         }
 
@@ -537,7 +558,52 @@ namespace AegisBrowser
             finally
             {
                 ResumeLayout(true);
+                // Re-apply icon after handle recreation from border style change
+                ApplyAppIconToWindow();
             }
+        }
+
+        private void LoadAppIcons()
+        {
+            try
+            {
+                string icoPath = Path.Combine(_baseDir, "assets", "aegis_tiger.ico");
+                if (File.Exists(icoPath))
+                {
+                    _appIcon = new Icon(icoPath, 256, 256);
+                    _appIconSmall = new Icon(icoPath, 16, 16);
+                }
+                else
+                {
+                    _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    _appIconSmall = _appIcon;
+                }
+            }
+            catch
+            {
+                try
+                {
+                    _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    _appIconSmall = _appIcon;
+                }
+                catch { }
+            }
+        }
+
+        private void ApplyAppIconToWindow()
+        {
+            try
+            {
+                if (_appIcon != null) Icon = _appIcon;
+                if (IsHandleCreated)
+                {
+                    if (_appIconSmall != null)
+                        SendMessage(Handle, WM_SETICON, new IntPtr(0), _appIconSmall.Handle);
+                    if (_appIcon != null)
+                        SendMessage(Handle, WM_SETICON, new IntPtr(1), _appIcon.Handle);
+                }
+            }
+            catch { }
         }
 
         private void ExitWebOrWindowFullScreen()
@@ -564,14 +630,18 @@ namespace AegisBrowser
                     "--disable-default-apps " +
                     "--disable-component-update " +
                     "--disable-translate " +
+                    "--disable-gpu-shader-disk-cache " +
                     "--no-first-run " +
+                    "--disk-cache-size=52428800 " +
+                    "--media-cache-size=20971520 " +
                     "--disable-features=msEdgeSidebar,msEdgeShopping,msEdgeWallet,InterestFeedContentSuggestions,Translate " +
-                    "--enable-features=HighEfficiencyModeAvailable,MemorySaverModeAvailable " +
-                    "--js-flags=--max-old-space-size=384";
+                    "--enable-features=HighEfficiencyModeAvailable,MemorySaverModeAvailable ";
 
                 // Site Isolation stays ON by default; only collapse processes if user explicitly opts in
                 if (_store.Settings.AggressiveLowRamMode)
-                    args += " --process-per-site";
+                    args += "--process-per-site --enable-low-end-device-mode --renderer-process-limit=3 --js-flags=--max-old-space-size=192";
+                else
+                    args += "--js-flags=--max-old-space-size=256";
 
                 CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions(args);
                 _webEnv = await CoreWebView2Environment.CreateAsync(null, _userDataDir, options);
@@ -636,9 +706,13 @@ namespace AegisBrowser
 
         private void RefreshPrivacyScript()
         {
+            _shields.ApplySettings(_store.Settings);
             _privacyScript = ShieldEngine.BuildPrivacyInjectionScript(
                 _store.Settings.AntiFingerprint,
-                _store.Settings.CosmeticFiltering);
+                _store.Settings.CosmeticFiltering,
+                _store.Settings.BlockCookieBanners,
+                _store.Settings.BlockYouTubeAds,
+                _store.Settings.AutoDarkMode);
         }
 
         private BrowserTab AddNewTab(string url, bool activate)
@@ -693,8 +767,37 @@ namespace AegisBrowser
                 AutoEllipsis = true,
                 Cursor = Cursors.Hand
             };
-            titleLbl.Click += (s, e) => SwitchToTab(tab);
-            p.Click += (s, e) => SwitchToTab(tab);
+            ContextMenuStrip tabMenu = new ContextMenuStrip();
+            tabMenu.Items.Add("Nuova scheda", null, (s, e) => AddNewTab("aegis://newtab", true));
+            tabMenu.Items.Add("Duplica scheda", null, (s, e) => AddNewTab(tab.IsNewTab ? "aegis://newtab" : tab.Url, true));
+            tabMenu.Items.Add("Sospendi scheda", null, (s, e) =>
+            {
+                if (tab == _activeTab && _tabs.Count > 1)
+                {
+                    int idx = _tabs.IndexOf(tab);
+                    SwitchToTab(_tabs[idx == 0 ? 1 : idx - 1]);
+                }
+                if (tab != _activeTab) SleepSingleTab(tab);
+            });
+            tabMenu.Items.Add(new ToolStripSeparator());
+            tabMenu.Items.Add("Chiudi scheda", null, (s, e) => CloseTab(tab));
+            tabMenu.Items.Add("Chiudi altre schede", null, (s, e) =>
+            {
+                List<BrowserTab> toClose = new List<BrowserTab>();
+                foreach (BrowserTab other in _tabs) if (other != tab) toClose.Add(other);
+                foreach (BrowserTab other in toClose) CloseTab(other);
+                SwitchToTab(tab);
+            });
+
+            Action<MouseEventArgs> onTabMouseDown = me =>
+            {
+                if (me.Button == MouseButtons.Middle) CloseTab(tab);
+                else if (me.Button == MouseButtons.Left) SwitchToTab(tab);
+            };
+            titleLbl.MouseDown += (s, e) => onTabMouseDown(e);
+            p.MouseDown += (s, e) => onTabMouseDown(e);
+            p.ContextMenuStrip = tabMenu;
+            titleLbl.ContextMenuStrip = tabMenu;
 
             p.Controls.Add(titleLbl);
             p.Controls.Add(closeLbl);
@@ -717,7 +820,20 @@ namespace AegisBrowser
                 t.TabHeaderPanel.BackColor = active ? ColTabActive : ColTabInactive;
                 t.TabTitleLabel.ForeColor = active ? ColText : ColMuted;
                 t.AccentBar.BackColor = active ? ColAccent : Color.Transparent;
-                if (t.WebView != null) t.WebView.Visible = active;
+                if (t.WebView != null)
+                {
+                    t.WebView.Visible = active;
+                    try
+                    {
+                        if (t.WebView.CoreWebView2 != null)
+                        {
+                            t.WebView.CoreWebView2.MemoryUsageTargetLevel = active
+                                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                                : CoreWebView2MemoryUsageTargetLevel.Low;
+                        }
+                    }
+                    catch { }
+                }
             }
 
             if (tab.IsSleeping || tab.WebView == null) WakeTab(tab);
@@ -735,23 +851,44 @@ namespace AegisBrowser
             tab.IsSleeping = false;
             tab.LastActiveUtc = DateTime.UtcNow;
 
-            if (tab.WebView == null)
+            try
             {
-                WebView2 wv = new WebView2
+                if (tab.WebView == null)
                 {
-                    Dock = DockStyle.Fill,
-                    Visible = (tab == _activeTab),
-                    DefaultBackgroundColor = ColBgDark
-                };
-                tab.WebView = wv;
-                _contentHost.Controls.Add(wv);
-                await wv.EnsureCoreWebView2Async(_webEnv);
-                await ConfigureWebView(tab, wv);
-            }
+                    WebView2 wv = new WebView2
+                    {
+                        Dock = DockStyle.Fill,
+                        Visible = (tab == _activeTab),
+                        DefaultBackgroundColor = ColBgDark
+                    };
+                    tab.WebView = wv;
+                    _contentHost.Controls.Add(wv);
+                    await wv.EnsureCoreWebView2Async(_webEnv);
+                    // Guard against tab closed or slept while WebView2 was initializing
+                    if (IsDisposed || !_tabs.Contains(tab) || tab.WebView != wv)
+                    {
+                        try { _contentHost.Controls.Remove(wv); wv.Dispose(); } catch { }
+                        return;
+                    }
+                    await ConfigureWebView(tab, wv);
+                }
 
-            UpdateTabTitle(tab);
-            if (tab.IsNewTab || tab.Url == "aegis://newtab") ShowNewTabPage(tab);
-            else NavigateTab(tab, tab.Url);
+                if (tab.WebView != null && tab.WebView.CoreWebView2 != null)
+                {
+                    tab.WebView.CoreWebView2.MemoryUsageTargetLevel = (tab == _activeTab)
+                        ? CoreWebView2MemoryUsageTargetLevel.Normal
+                        : CoreWebView2MemoryUsageTargetLevel.Low;
+                }
+
+                UpdateTabTitle(tab);
+                if (tab.IsNewTab || tab.Url == "aegis://newtab") ShowNewTabPage(tab);
+                else NavigateTab(tab, tab.Url);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && _lblStatus != null)
+                    _lblStatus.Text = "Errore caricamento scheda: " + ex.Message;
+            }
         }
 
         private async Task ConfigureWebView(BrowserTab tab, WebView2 wv)
@@ -947,9 +1084,8 @@ namespace AegisBrowser
                 }
                 else if (reason != null && reason.StartsWith("yt:", StringComparison.Ordinal))
                 {
-                    byte[] emptyJson = System.Text.Encoding.UTF8.GetBytes("{}");
                     e.Response = _webEnv.CreateWebResourceResponse(
-                        new MemoryStream(emptyJson), 200, "OK", "Content-Type: application/json; charset=utf-8");
+                        new MemoryStream(EmptyJsonBytes, false), 200, "OK", "Content-Type: application/json; charset=utf-8");
                 }
                 else
                 {
@@ -959,6 +1095,17 @@ namespace AegisBrowser
                 if (tab == _activeTab)
                     _lblStatus.Text = "Shield blocked: " + reason;
                 return;
+            }
+
+            // Send network-level Global Privacy Control & Do Not Track headers
+            if (_store.Settings.SendGpcDntHeaders)
+            {
+                try
+                {
+                    e.Request.Headers.SetHeader("Sec-GPC", "1");
+                    e.Request.Headers.SetHeader("DNT", "1");
+                }
+                catch { }
             }
 
             // Harden cross-origin Referer header to prevent leaking full URL paths/queries
@@ -991,13 +1138,16 @@ namespace AegisBrowser
             tab.BlockedCount++;
             _store.Stats.TotalBlocked++;
             _statsDirtyCounter++;
-            if (_statsDirtyCounter >= 15)
+            if (_statsDirtyCounter >= 50)
             {
                 _statsDirtyCounter = 0;
                 _store.SaveStats();
             }
-            if (tab == _activeTab)
-                BeginInvoke((Action)(() => _btnShields.Text = "🛡 " + tab.BlockedCount));
+            if (tab == _activeTab && !IsDisposed && IsHandleCreated)
+            {
+                try { BeginInvoke((Action)(() => { if (!IsDisposed && tab == _activeTab) _btnShields.Text = "🛡 " + tab.BlockedCount; })); }
+                catch { }
+            }
         }
 
         private void OnNavigationStarting(BrowserTab tab, CoreWebView2NavigationStartingEventArgs e)
@@ -1068,7 +1218,7 @@ namespace AegisBrowser
                     _lblStatus.Text = "HTTPS unavailable for " + ShieldEngine.NormalizeHost(tab.Url);
                 }
             }
-            else if (!tab.IsNewTab && !_incognito)
+            else if (e.IsSuccess && !tab.IsNewTab && !_incognito)
             {
                 _store.AddHistory(tab.Title, tab.Url);
             }
@@ -1131,7 +1281,13 @@ namespace AegisBrowser
 
         private void NavigateTab(BrowserTab tab, string url)
         {
-            if (tab == null) return;
+            if (tab == null || string.IsNullOrWhiteSpace(url)) return;
+            string lower = url.Trim().ToLowerInvariant();
+            if (lower.StartsWith("javascript:") || lower.StartsWith("vbscript:"))
+            {
+                _lblStatus.Text = "Blocked unsafe URL scheme.";
+                return;
+            }
             tab.IsNewTab = false;
             tab.Url = url;
             tab.LastActiveUtc = DateTime.UtcNow;
@@ -1203,7 +1359,8 @@ namespace AegisBrowser
                 }
             }
 
-            bool whitelisted = _shields.IsHostWhitelisted(_activeTab.Url);
+            bool isNewTab = _activeTab.IsNewTab || _activeTab.Url == "aegis://newtab";
+            bool whitelisted = !isNewTab && _shields.IsHostWhitelisted(_activeTab.Url);
             if (!_store.Settings.ShieldsEnabled || whitelisted)
             {
                 _btnShields.Text = "🛡 OFF";
@@ -1246,6 +1403,21 @@ namespace AegisBrowser
             _lblStatus.Text = "Zoom: " + Math.Round(clamped * 100) + "%";
         }
 
+        private bool SleepSingleTab(BrowserTab tab)
+        {
+            if (tab == null || tab == _activeTab || tab.IsSleeping || tab.WebView == null) return false;
+            if (tab.IsNewTab && !_store.Settings.SleepNewTabs) return false;
+
+            _contentHost.Controls.Remove(tab.WebView);
+            tab.WebView.Dispose();
+            tab.WebView = null;
+            tab.IsInitialized = false;
+            tab.IsSleeping = true;
+            UpdateTabTitle(tab);
+            _store.Stats.TotalTabsSlept++;
+            return true;
+        }
+
         private void SleepInactiveTabs(bool manual)
         {
             int slept = 0;
@@ -1254,25 +1426,19 @@ namespace AegisBrowser
 
             foreach (BrowserTab tab in _tabs)
             {
-                if (tab == _activeTab || tab.IsSleeping || tab.IsNewTab || tab.WebView == null) continue;
+                if (tab == _activeTab || tab.IsSleeping || tab.WebView == null) continue;
+                if (tab.IsNewTab && !_store.Settings.SleepNewTabs && !manual) continue;
                 if (manual || (now - tab.LastActiveUtc) >= threshold)
                 {
-                    _contentHost.Controls.Remove(tab.WebView);
-                    tab.WebView.Dispose();
-                    tab.WebView = null;
-                    tab.IsInitialized = false;
-                    tab.IsSleeping = true;
-                    UpdateTabTitle(tab);
-                    slept++;
-                    _store.Stats.TotalTabsSlept++;
+                    if (SleepSingleTab(tab)) slept++;
                 }
             }
 
-            if (slept > 0) TrimWorkingSet();
+            if (slept > 0 || manual) TrimWorkingSet();
             if (manual)
                 _lblStatus.Text = slept > 0
-                    ? "Memory Saver: put " + slept + " inactive tab(s) to sleep & trimmed RAM."
-                    : "Memory Saver: RAM trimmed.";
+                    ? "Memory Saver: " + slept + " schede sospese e RAM ottimizzata."
+                    : "Memory Saver: RAM ottimizzata.";
         }
 
         private void TrimWorkingSet()
@@ -1295,6 +1461,12 @@ namespace AegisBrowser
         private void OnMaintenanceTick(object sender, EventArgs e)
         {
             if (_store.Settings.AutoSleepTabs) SleepInactiveTabs(false);
+            if (_statsDirtyCounter > 0)
+            {
+                _statsDirtyCounter = 0;
+                _store.SaveStats();
+            }
+            _store.FlushHistoryIfDirty();
         }
 
         private void RebuildBookmarksBar()
@@ -1318,9 +1490,19 @@ namespace AegisBrowser
                     Margin = new Padding(0, 0, 4, 0),
                     Cursor = Cursors.Hand
                 };
+                BookmarkItem bmRef = bm;
                 b.FlatAppearance.BorderSize = 0;
                 b.FlatAppearance.MouseOverBackColor = ColSurface;
                 b.Click += (s, e) => { if (_activeTab != null) NavigateTab(_activeTab, targetUrl); };
+                ContextMenuStrip bmMenu = new ContextMenuStrip();
+                bmMenu.Items.Add("Apri in nuova scheda", null, (s, e) => AddNewTab(targetUrl, true));
+                bmMenu.Items.Add("Elimina preferito", null, (s, e) =>
+                {
+                    _store.Bookmarks.Remove(bmRef);
+                    _store.SaveBookmarks();
+                    RebuildBookmarksBar();
+                });
+                b.ContextMenuStrip = bmMenu;
                 _bookmarksBar.Controls.Add(b);
             }
         }
@@ -1396,17 +1578,120 @@ namespace AegisBrowser
             }
         }
 
+        private CoreWebView2 FindAnyCoreWebView2()
+        {
+            if (_activeTab != null && _activeTab.WebView != null && _activeTab.WebView.CoreWebView2 != null)
+                return _activeTab.WebView.CoreWebView2;
+            foreach (BrowserTab t in _tabs)
+            {
+                if (t.WebView != null && t.WebView.CoreWebView2 != null)
+                    return t.WebView.CoreWebView2;
+            }
+            return null;
+        }
+
         private async Task ClearAllBrowsingDataAsync()
         {
             try
             {
-                if (_activeTab != null && _activeTab.WebView != null && _activeTab.WebView.CoreWebView2 != null)
-                    await _activeTab.WebView.CoreWebView2.Profile.ClearBrowsingDataAsync();
+                CoreWebView2 core = FindAnyCoreWebView2();
+                if (core != null)
+                    await core.Profile.ClearBrowsingDataAsync();
                 _store.ClearHistory();
                 _store.ClearSession();
-                _lblStatus.Text = "All cookies, cache, storage, session & encrypted history cleared.";
+                _lblStatus.Text = "Cookie, cache, storage, sessione e cronologia cancellati.";
             }
-            catch (Exception ex) { _lblStatus.Text = "Clear data warning: " + ex.Message; }
+            catch (Exception ex) { _lblStatus.Text = "Avviso pulizia dati: " + ex.Message; }
+        }
+
+        private static void ApplyThemeColors(string preset, string accentHex)
+        {
+            switch ((preset ?? "Midnight").ToLowerInvariant())
+            {
+                case "oled":
+                case "oled black":
+                    ColBgDark = Color.FromArgb(6, 7, 10);
+                    ColToolbar = Color.FromArgb(14, 15, 20);
+                    ColSurface = Color.FromArgb(24, 26, 34);
+                    ColTabActive = Color.FromArgb(18, 20, 28);
+                    ColTabInactive = Color.FromArgb(6, 7, 10);
+                    ColBorder = Color.FromArgb(34, 38, 50);
+                    break;
+                case "nord":
+                    ColBgDark = Color.FromArgb(36, 41, 51);
+                    ColToolbar = Color.FromArgb(46, 52, 64);
+                    ColSurface = Color.FromArgb(59, 66, 82);
+                    ColTabActive = Color.FromArgb(52, 59, 73);
+                    ColTabInactive = Color.FromArgb(36, 41, 51);
+                    ColBorder = Color.FromArgb(76, 86, 106);
+                    break;
+                case "graphite":
+                    ColBgDark = Color.FromArgb(24, 24, 27);
+                    ColToolbar = Color.FromArgb(34, 34, 38);
+                    ColSurface = Color.FromArgb(48, 48, 54);
+                    ColTabActive = Color.FromArgb(40, 40, 46);
+                    ColTabInactive = Color.FromArgb(24, 24, 27);
+                    ColBorder = Color.FromArgb(63, 63, 70);
+                    break;
+                case "purple haze":
+                    ColBgDark = Color.FromArgb(18, 13, 30);
+                    ColToolbar = Color.FromArgb(28, 20, 46);
+                    ColSurface = Color.FromArgb(42, 31, 68);
+                    ColTabActive = Color.FromArgb(34, 25, 56);
+                    ColTabInactive = Color.FromArgb(18, 13, 30);
+                    ColBorder = Color.FromArgb(62, 46, 98);
+                    break;
+                default: // Midnight
+                    ColBgDark = Color.FromArgb(16, 18, 26);
+                    ColToolbar = Color.FromArgb(24, 27, 38);
+                    ColSurface = Color.FromArgb(35, 39, 54);
+                    ColTabActive = Color.FromArgb(28, 32, 46);
+                    ColTabInactive = Color.FromArgb(16, 18, 26);
+                    ColBorder = Color.FromArgb(44, 49, 68);
+                    break;
+            }
+            ColAccent = CustomizeDialog.ParseHex(accentHex);
+        }
+
+        private void ApplyThemeToUI()
+        {
+            BackColor = ColBgDark;
+            _contentHost.BackColor = ColBgDark;
+            _tabBarPanel.BackColor = _incognito ? Color.FromArgb(30, 18, 44) : ColBgDark;
+            _btnNewTab.BackColor = ColBgDark;
+            _navBar.BackColor = ColToolbar;
+            _bookmarksBar.BackColor = ColToolbar;
+            _findBar.BackColor = ColToolbar;
+            _txtFind.BackColor = ColSurface;
+            _statusBar.BackColor = ColBgDark;
+            _statusBar.Visible = _store.Settings.ShowStatusBar;
+            _divider.BackColor = ColBorder;
+            _urlBoxWrap.BackColor = ColSurface;
+            _txtUrl.BackColor = ColSurface;
+            if (_sp1 != null) _sp1.BackColor = ColToolbar;
+            if (_sp2 != null) _sp2.BackColor = ColToolbar;
+            if (_spL != null) _spL.BackColor = ColToolbar;
+            if (_spR != null) _spR.BackColor = ColToolbar;
+
+            Button[] navBtns = new[] { _btnBack, _btnForward, _btnReload, _btnHome, _btnBookmark, _btnDownloads, _btnHistory, _btnCustomize, _btnSettings };
+            foreach (Button b in navBtns)
+            {
+                if (b == null) continue;
+                b.BackColor = ColToolbar;
+                b.FlatAppearance.MouseOverBackColor = ColSurface;
+            }
+
+            foreach (BrowserTab t in _tabs)
+            {
+                bool active = (t == _activeTab);
+                t.TabHeaderPanel.BackColor = active ? ColTabActive : ColTabInactive;
+                t.TabTitleLabel.ForeColor = active ? ColText : ColMuted;
+                t.AccentBar.BackColor = active ? ColAccent : Color.Transparent;
+                if (t.WebView != null) t.WebView.DefaultBackgroundColor = ColBgDark;
+            }
+
+            RebuildBookmarksBar();
+            UpdateAddressAndShieldsUI();
         }
 
         private void OpenCustomizeDialog()
@@ -1415,16 +1700,11 @@ namespace AegisBrowser
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    ColAccent = CustomizeDialog.ParseHex(_store.Settings.AccentColorHex);
-                    RebuildBookmarksBar();
-                    foreach (BrowserTab t in _tabs)
-                    {
-                        if (t == _activeTab && t.AccentBar != null)
-                            t.AccentBar.BackColor = ColAccent;
-                    }
+                    ApplyThemeColors(_store.Settings.ThemePreset, _store.Settings.AccentColorHex);
+                    RefreshPrivacyScript();
+                    ApplyThemeToUI();
                     if (_activeTab != null && _activeTab.IsNewTab)
                         ShowNewTabPage(_activeTab);
-                    UpdateAddressAndShieldsUI();
                     _lblStatus.Text = "Personalizzazione salvata.";
                 }
             }
@@ -1437,9 +1717,10 @@ namespace AegisBrowser
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     RefreshPrivacyScript();
+                    _statusBar.Visible = _store.Settings.ShowStatusBar;
                     RebuildBookmarksBar();
                     UpdateAddressAndShieldsUI();
-                    _lblStatus.Text = "Settings saved · " + _shields.RuleCount.ToString("N0") + " shield rules loaded.";
+                    _lblStatus.Text = "Impostazioni salvate · " + _shields.RuleCount.ToString("N0") + " regole scudo attive.";
                 }
             }
         }
@@ -1449,19 +1730,40 @@ namespace AegisBrowser
             try { Process.Start(Application.ExecutablePath, "--incognito"); } catch { }
         }
 
-        private void OnFormClosingCleanup(object sender, FormClosingEventArgs e)
+        private async void OnFormClosingCleanup(object sender, FormClosingEventArgs e)
         {
-            _maintenanceTimer.Stop();
-            _store.SaveStats();
-
-            if (!_incognito)
+            if (!_incognito && _store.Settings.ClearDataOnExit && !_exitCleanupDone)
             {
-                if (_store.Settings.ClearDataOnExit)
+                CoreWebView2 core = FindAnyCoreWebView2();
+                if (core != null)
                 {
+                    e.Cancel = true;
+                    if (_exitCleanupRunning) return;
+                    _exitCleanupRunning = true;
+                    _maintenanceTimer.Stop();
+                    try
+                    {
+                        Task clearTask = core.Profile.ClearBrowsingDataAsync();
+                        await Task.WhenAny(clearTask, Task.Delay(3000));
+                    }
+                    catch { }
                     _store.ClearHistory();
                     _store.ClearSession();
+                    _exitCleanupDone = true;
+                    if (!IsDisposed) Close();
+                    return;
                 }
-                else if (_store.Settings.RestoreSessionOnStartup)
+                _store.ClearHistory();
+                _store.ClearSession();
+            }
+
+            _maintenanceTimer.Stop();
+            _store.SaveStats();
+            _store.FlushHistoryIfDirty();
+
+            if (!_incognito && !_store.Settings.ClearDataOnExit)
+            {
+                if (_store.Settings.RestoreSessionOnStartup)
                 {
                     List<string> urls = new List<string>();
                     foreach (BrowserTab t in _tabs)
@@ -1476,9 +1778,17 @@ namespace AegisBrowser
                 }
             }
 
+            if (_toolTip != null) { _toolTip.Dispose(); _toolTip = null; }
+            if (_appIconSmall != null && _appIconSmall != _appIcon) { _appIconSmall.Dispose(); _appIconSmall = null; }
+            if (_appIcon != null) { _appIcon.Dispose(); _appIcon = null; }
+
             foreach (BrowserTab tab in _tabs)
             {
-                if (tab.WebView != null) { tab.WebView.Dispose(); tab.WebView = null; }
+                try
+                {
+                    if (tab.WebView != null) { tab.WebView.Dispose(); tab.WebView = null; }
+                }
+                catch { }
             }
 
             if (_incognito && Directory.Exists(_userDataDir))

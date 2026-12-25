@@ -15,27 +15,50 @@ namespace AegisBrowser
     public class ShieldEngine
     {
         private readonly HashSet<string> _blockedDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _thirdPartyBlockedDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HashSet<string>> _blockedPathsByDomain = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _whitelistedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _httpFallbackHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private int _pathRuleCount;
+        private bool _blockYouTubeAds = true;
+        private bool _blockTrackerHeuristics = true;
+        private bool _aggressiveAdBlock;
         private readonly object _lock = new object();
 
         private static readonly string[] TrackingParamNames = new[]
         {
             "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "utm_name",
-            "fbclid", "gclid", "gclsrc", "dclid", "msclkid", "twclid", "yclid", "igshid",
+            "utm_reader", "utm_viz_id", "utm_pubreferrer", "utm_swu",
+            "fbclid", "fb_action_ids", "fb_action_types", "fb_source",
+            "gclid", "gclsrc", "dclid", "gad_source", "gbraid", "wbraid",
+            "msclkid", "twclid", "yclid", "ttclid", "li_fat_id", "igshid", "igsh",
             "mc_cid", "mc_eid", "_ga", "_gl", "_hsenc", "_hsmi", "hsctatracking",
             "mkt_tok", "ref_src", "ref_url", "spm", "vero_id", "vero_conv", "oly_enc_id", "oly_anon_id",
-            "s_kwcid", "_openstat", "yclid", "rb_clickid", "wickedid", "irclickid", "epik", "sc_cid"
+            "s_kwcid", "_openstat", "rb_clickid", "wickedid", "irclickid", "epik", "sc_cid",
+            "s_cid", "cmpid", "ncid", "ocid", "srsltid", "ck_subscriber_id", "elqTrackId", "elqTrack",
+            "guccounter", "guce_referrer", "guce_referrer_sig",
+            "at_medium", "at_campaign", "mtm_source", "mtm_medium", "mtm_campaign",
+            "pk_source", "pk_medium", "pk_campaign", "sc_campaign", "sc_channel", "sc_content",
+            "sc_medium", "sc_outcome", "sc_geo", "sc_country",
+            "hsa_acc", "hsa_cam", "hsa_grp", "hsa_ad", "hsa_src", "hsa_tgt", "hsa_kw", "hsa_mt", "hsa_net", "hsa_ver",
+            "_bta_tid", "_bta_c", "tw_source", "tw_adid", "trk", "trkInfo"
         };
 
         private static readonly HashSet<string> TrackingParamSet =
             new HashSet<string>(TrackingParamNames, StringComparer.OrdinalIgnoreCase);
 
+        private static readonly string[] ThirdPartyTrackerSubdomainPrefixes = new[]
+        {
+            "telemetry.", "tracker.", "tracking.", "adserver.", "adservice.",
+            "pagead.", "analytics.", "metrics.", "pixel.", "beacon.",
+            "events-telemetry.", "collect.", "adclick.", "ads-api."
+        };
+
         private static readonly string[] HighConfidenceAdSubstrings = new[]
         {
             "/pagead/", "/adsbygoogle", "/doubleclick", "/adserver", "/adservice",
-            "/popunder", "/show_ads", "/adframe", "coinhive.min.js", "cryptonight.wasm", "webminer.js"
+            "/popunder", "/show_ads", "/adframe", "coinhive.min.js", "cryptonight.wasm", "webminer.js",
+            "/monetization/", "/adblock-detect", "/fuckadblock", "/blockadblock"
         };
 
         private static readonly string[] SuspiciousUrlSubstrings = new[]
@@ -45,7 +68,14 @@ namespace AegisBrowser
             "/prebid", "/gpt.js", "/pubads", "/show_ads", "/adframe", "/adunit",
             "/adtag", "/ad-banner", "/banner-ad", "/ads/banner", "/vast.xml", "/vmap.xml",
             "/adsystem", "coinhive.min.js", "cryptonight.wasm", "webminer.js", "analytics.js",
-            "/collect?", "/collect/", "/events?", "/pixel?", "/pixel/", "/track?", "/track/"
+            "/collect?", "/collect/", "/events?", "/pixel?", "/pixel/", "/track?", "/track/",
+            "/telemetry?", "/telemetry/", "/metrics?", "/log_event", "/fingerprint", "/fp.js"
+        };
+
+        private static readonly string[] AggressiveAdSubstrings = new[]
+        {
+            "/ads/", "/advert/", "/sponsored/", "/promo/", "/tracker.", "/tracking.",
+            "/beacon?", "/ping?", "/rtb/", "/bid?", "/auction?", "/sync?", "/usersync"
         };
 
         private static readonly string[] YouTubeAdEndpoints = new[]
@@ -87,7 +117,7 @@ namespace AegisBrowser
         {
             get
             {
-                lock (_lock) return _blockedDomains.Count;
+                lock (_lock) return _blockedDomains.Count + _thirdPartyBlockedDomains.Count + _pathRuleCount;
             }
         }
 
@@ -96,12 +126,33 @@ namespace AegisBrowser
             Reload(builtInPath, remotePath, settings);
         }
 
+        public void ApplySettings(BrowserSettings settings)
+        {
+            if (settings == null) return;
+            lock (_lock)
+            {
+                _blockYouTubeAds = settings.BlockYouTubeAds;
+                _blockTrackerHeuristics = settings.BlockTrackerHeuristics;
+                _aggressiveAdBlock = settings.AggressiveAdBlock;
+            }
+        }
+
         public void Reload(string builtInPath, string remotePath, BrowserSettings settings)
         {
             lock (_lock)
             {
                 _blockedDomains.Clear();
+                _thirdPartyBlockedDomains.Clear();
                 _blockedPathsByDomain.Clear();
+                _pathRuleCount = 0;
+
+                if (settings != null)
+                {
+                    _blockYouTubeAds = settings.BlockYouTubeAds;
+                    _blockTrackerHeuristics = settings.BlockTrackerHeuristics;
+                    _aggressiveAdBlock = settings.AggressiveAdBlock;
+                }
+
                 LoadBlocklistFile(builtInPath);
                 if (!string.IsNullOrEmpty(remotePath)) LoadBlocklistFile(remotePath);
 
@@ -110,7 +161,16 @@ namespace AegisBrowser
                     foreach (string d in settings.CustomBlockedDomains)
                     {
                         string clean;
-                        if (TryExtractBlockDomain(d, out clean)) _blockedDomains.Add(clean);
+                        bool thirdPartyOnly;
+                        if (TryExtractBlockDomain(d, out clean, out thirdPartyOnly))
+                        {
+                            if (thirdPartyOnly) _thirdPartyBlockedDomains.Add(clean);
+                            else _blockedDomains.Add(clean);
+                        }
+                        else
+                        {
+                            AddSimplePathRule(d);
+                        }
                     }
                 }
 
@@ -134,8 +194,16 @@ namespace AegisBrowser
                 foreach (string rawLine in File.ReadAllLines(path))
                 {
                     string domain;
-                    if (TryExtractBlockDomain(rawLine, out domain)) _blockedDomains.Add(domain);
-                    else AddSimplePathRule(rawLine);
+                    bool thirdPartyOnly;
+                    if (TryExtractBlockDomain(rawLine, out domain, out thirdPartyOnly))
+                    {
+                        if (thirdPartyOnly) _thirdPartyBlockedDomains.Add(domain);
+                        else _blockedDomains.Add(domain);
+                    }
+                    else
+                    {
+                        AddSimplePathRule(rawLine);
+                    }
                 }
             }
             catch { }
@@ -158,17 +226,17 @@ namespace AegisBrowser
             HashSet<string> paths;
             if (!_blockedPathsByDomain.TryGetValue(domain, out paths))
             {
-                paths = new HashSet<string>(StringComparer.Ordinal);
+                paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 _blockedPathsByDomain.Add(domain, paths);
             }
-            paths.Add(path);
+            if (paths.Add(path)) _pathRuleCount++;
         }
 
-        // Accept only domain-wide rules: this keeps per-URL ABP syntax from accidentally
-        // turning into an over-broad domain block while supporting hosts and ABP domain lists.
-        private static bool TryExtractBlockDomain(string rawLine, out string domain)
+        // Accept only domain-wide rules (optionally scoped to $third-party).
+        private static bool TryExtractBlockDomain(string rawLine, out string domain, out bool thirdPartyOnly)
         {
             domain = "";
+            thirdPartyOnly = false;
             if (string.IsNullOrWhiteSpace(rawLine)) return false;
             string line = rawLine.Trim();
             if (line.StartsWith("#") || line.StartsWith("!") || line.StartsWith("@@")) return false;
@@ -178,15 +246,21 @@ namespace AegisBrowser
             if (line.StartsWith("||"))
             {
                 line = line.Substring(2);
+                int options = line.IndexOf('$');
+                if (options >= 0)
+                {
+                    string opts = line.Substring(options + 1).ToLowerInvariant();
+                    if (opts.Contains("domain=")) return false;
+                    if (opts.Contains("third-party") || opts.Contains("3p")) thirdPartyOnly = true;
+                    line = line.Substring(0, options);
+                }
                 int separator = line.IndexOf('^');
                 if (separator >= 0)
                 {
                     // A path after ^ is a URL-specific rule, not a domain-wide rule.
-                    if (separator < line.Length - 1 && line[separator + 1] != '$') return false;
+                    if (separator < line.Length - 1) return false;
                     line = line.Substring(0, separator);
                 }
-                int options = line.IndexOf('$');
-                if (options >= 0) line = line.Substring(0, options);
             }
             else
             {
@@ -311,7 +385,7 @@ namespace AegisBrowser
                 if (whitelisted)
                 {
                     _whitelistedHosts.Add(h);
-                    if (!settings.WhitelistedHosts.Contains(h))
+                    if (!settings.WhitelistedHosts.Exists(x => NormalizeHost(x) == h))
                         settings.WhitelistedHosts.Add(h);
                 }
                 else
@@ -340,12 +414,22 @@ namespace AegisBrowser
 
             string reqHost = reqUri.Host.ToLowerInvariant();
             string pageHost = string.IsNullOrEmpty(pageUrl) ? "" : NormalizeHost(pageUrl);
+            bool isThirdParty = pageHost.Length > 0 && !IsSameSite(reqHost, pageHost);
+            string pathAndQuery = reqUri.PathAndQuery;
+            bool blockYt;
+            bool blockHeuristics;
+            bool aggressive;
 
             lock (_lock)
             {
                 if (pageHost.Length > 0 && _whitelistedHosts.Contains(pageHost))
                     return false;
 
+                blockYt = _blockYouTubeAds;
+                blockHeuristics = _blockTrackerHeuristics;
+                aggressive = _aggressiveAdBlock;
+
+                // O(labels) lookup across exact domain + parent domains for domain rules AND path rules
                 string candidate = reqHost;
                 while (candidate.Length > 0)
                 {
@@ -354,45 +438,54 @@ namespace AegisBrowser
                         reason = candidate;
                         return true;
                     }
+                    if (isThirdParty && _thirdPartyBlockedDomains.Contains(candidate))
+                    {
+                        reason = candidate + " (3p)";
+                        return true;
+                    }
+
+                    HashSet<string> paths;
+                    if (_blockedPathsByDomain.TryGetValue(candidate, out paths))
+                    {
+                        foreach (string path in paths)
+                        {
+                            if (pathAndQuery.StartsWith(path, StringComparison.OrdinalIgnoreCase))
+                            {
+                                reason = candidate + path;
+                                return true;
+                            }
+                        }
+                    }
+
                     int dot = candidate.IndexOf('.');
                     if (dot < 0 || dot == candidate.Length - 1) break;
                     candidate = candidate.Substring(dot + 1);
                 }
+            }
 
-                foreach (KeyValuePair<string, HashSet<string>> entry in _blockedPathsByDomain)
+            string lowerPath = pathAndQuery.ToLowerInvariant();
+
+            // YouTube first-party & googlevideo ad endpoints
+            if (blockYt)
+            {
+                if (reqHost.Contains("youtube.com") || reqHost.Contains("youtube-nocookie.com"))
                 {
-                    if (reqHost != entry.Key && !reqHost.EndsWith("." + entry.Key, StringComparison.Ordinal)) continue;
-                    foreach (string path in entry.Value)
+                    for (int i = 0; i < YouTubeAdEndpoints.Length; i++)
                     {
-                        if (reqUri.PathAndQuery.StartsWith(path, StringComparison.OrdinalIgnoreCase))
+                        if (lowerPath.Contains(YouTubeAdEndpoints[i]))
                         {
-                            reason = entry.Key + path;
+                            reason = "yt:" + YouTubeAdEndpoints[i];
                             return true;
                         }
                     }
                 }
-            }
-
-            string lowerPath = reqUri.PathAndQuery.ToLowerInvariant();
-
-            // YouTube first-party & googlevideo ad endpoints
-            if (reqHost.Contains("youtube.com") || reqHost.Contains("youtube-nocookie.com"))
-            {
-                for (int i = 0; i < YouTubeAdEndpoints.Length; i++)
+                if (reqHost.Contains("googlevideo.com") &&
+                    (lowerPath.Contains("&oad=") || lowerPath.Contains("?oad=") ||
+                     lowerPath.Contains("&ad_type=") || lowerPath.Contains("&adformat=")))
                 {
-                    if (lowerPath.Contains(YouTubeAdEndpoints[i]))
-                    {
-                        reason = "yt:" + YouTubeAdEndpoints[i];
-                        return true;
-                    }
+                    reason = "yt:adstream";
+                    return true;
                 }
-            }
-            if (reqHost.Contains("googlevideo.com") &&
-                (lowerPath.Contains("&oad=") || lowerPath.Contains("?oad=") ||
-                 lowerPath.Contains("&ad_type=") || lowerPath.Contains("&adformat=")))
-            {
-                reason = "yt:adstream";
-                return true;
             }
 
             for (int i = 0; i < HighConfidenceAdSubstrings.Length; i++)
@@ -404,14 +497,35 @@ namespace AegisBrowser
                 }
             }
 
-            for (int i = 0; i < SuspiciousUrlSubstrings.Length; i++)
+            if (blockHeuristics && (string.IsNullOrEmpty(pageHost) || isThirdParty))
             {
-                if (lowerPath.Contains(SuspiciousUrlSubstrings[i]))
+                for (int i = 0; i < ThirdPartyTrackerSubdomainPrefixes.Length; i++)
                 {
-                    if (string.IsNullOrEmpty(pageHost) || !IsSameSite(reqHost, pageHost))
+                    if (reqHost.StartsWith(ThirdPartyTrackerSubdomainPrefixes[i], StringComparison.Ordinal))
+                    {
+                        reason = "3p:" + ThirdPartyTrackerSubdomainPrefixes[i];
+                        return true;
+                    }
+                }
+
+                for (int i = 0; i < SuspiciousUrlSubstrings.Length; i++)
+                {
+                    if (lowerPath.Contains(SuspiciousUrlSubstrings[i]))
                     {
                         reason = SuspiciousUrlSubstrings[i];
                         return true;
+                    }
+                }
+
+                if (aggressive)
+                {
+                    for (int i = 0; i < AggressiveAdSubstrings.Length; i++)
+                    {
+                        if (lowerPath.Contains(AggressiveAdSubstrings[i]))
+                        {
+                            reason = "aggr:" + AggressiveAdSubstrings[i];
+                            return true;
+                        }
                     }
                 }
             }
@@ -495,19 +609,26 @@ namespace AegisBrowser
             return ub.Uri.AbsoluteUri;
         }
 
-        public static string BuildPrivacyInjectionScript(bool antiFingerprint, bool cosmeticFiltering)
+        public static string BuildPrivacyInjectionScript(
+            bool antiFingerprint,
+            bool cosmeticFiltering,
+            bool blockCookieBanners = true,
+            bool blockYouTubeAds = true,
+            bool autoDarkMode = false)
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("(function() {");
             sb.AppendLine("  if (window.__aegisShieldInjected) return;");
             sb.AppendLine("  window.__aegisShieldInjected = true;");
-            sb.AppendLine("  if (document.title.includes('Nuova Scheda')) return;");
+            sb.AppendLine("  if (document.title && document.title.includes('Nuova Scheda')) return;");
             sb.AppendLine("  if (document.querySelector('meta[name=\"aegis-page\"][content=\"newtab\"]')) return;");
-            sb.AppendLine(@"
+
+            if (autoDarkMode)
+            {
+                sb.AppendLine(@"
   try {
-    // Modalita scura: solo nella pagina principale e solo se il sito e ancora chiaro
-    if (window.top === window) {
-      if (location.href.includes('aegis://newtab')) return;
+    // Modalita scura automatica opzionale: solo pagina principale e solo se il sito e chiaro
+    if (window.top === window && !location.href.includes('aegis://newtab')) {
       const luce = el => {
         const c = el && getComputedStyle(el).backgroundColor.match(/[\d.]+/g);
         if (!c || (c.length > 3 && +c[3] === 0)) return null;
@@ -525,13 +646,14 @@ namespace AegisBrowser
         if (l !== null && l < 0.5) return;
         const dark = document.createElement('style');
         dark.id = '__aegis_dark';
-        dark.textContent = 'html{background:#111!important;filter:invert(1) hue-rotate(180deg)}img,video,canvas,iframe[src*=youtube]{filter:invert(1) hue-rotate(180deg)!important}';
+        dark.textContent = 'html{background:#111!important;filter:invert(1) hue-rotate(180deg)}img,video,canvas,picture,iframe[src*=youtube]{filter:invert(1) hue-rotate(180deg)!important}';
         (document.head || document.documentElement).appendChild(dark);
       };
       document.addEventListener('DOMContentLoaded', scurisci, { once: true });
       window.addEventListener('load', scurisci, { once: true });
     }
   } catch(_) {}");
+            }
 
             if (antiFingerprint)
             {
@@ -572,19 +694,26 @@ namespace AegisBrowser
     };
     if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
     if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
-    // Subtle per-session canvas noise
+    // Subtle per-session canvas noise on an offscreen copy (never corrupts visible canvases)
     const seed = (sessionStorage.getItem('__aegis_seed') || String(Math.floor(Math.random() * 100000)));
     try { sessionStorage.setItem('__aegis_seed', seed); } catch(_) {}
     const shift = (parseInt(seed, 10) % 3) + 1;
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function() {
       try {
-        const ctx = this.getContext('2d');
-        if (ctx && this.width > 0 && this.height > 0 && this.width <= 320 && this.height <= 160) {
-          const img = ctx.getImageData(0, 0, Math.min(4, this.width), Math.min(4, this.height));
-          if (img && img.data && img.data.length > 0) {
-            img.data[0] = (img.data[0] + shift) % 256;
-            ctx.putImageData(img, 0, 0);
+        if (this.width > 0 && this.height > 0 && this.width <= 320 && this.height <= 160) {
+          const copy = document.createElement('canvas');
+          copy.width = this.width;
+          copy.height = this.height;
+          const ctx = copy.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(this, 0, 0);
+            const img = ctx.getImageData(0, 0, Math.min(4, copy.width), Math.min(4, copy.height));
+            if (img && img.data && img.data.length > 0) {
+              img.data[0] = (img.data[0] + shift) % 256;
+              ctx.putImageData(img, 0, 0);
+            }
+            return origToDataURL.apply(copy, arguments);
           }
         }
       } catch(_) {}
@@ -593,11 +722,14 @@ namespace AegisBrowser
   } catch (e) {}");
             }
 
-            if (cosmeticFiltering)
+            if (cosmeticFiltering || blockCookieBanners)
             {
                 sb.AppendLine(@"
   try {
-    const css = `
+    const css = `");
+                if (cosmeticFiltering)
+                {
+                    sb.AppendLine(@"
       ins.adsbygoogle,
       .adsbygoogle,
       [id^='google_ads_iframe'],
@@ -609,19 +741,38 @@ namespace AegisBrowser
       [class*='ad-wrapper'],
       [data-ad-slot],
       [data-google-query-id],
+      [data-testid='ad-slot'],
       iframe[src*='doubleclick.net'],
       iframe[src*='googlesyndication.com'],
+      iframe[src*='adnxs.com'],
       .taboola-widget,
       .outbrain-widget,
       #taboola-below-article-thumbnails,
       .OUTBRAIN,
       .trc_rbox_container,
+      .mgid-widget,
+      .adsbygoogle-noablate");
+                }
+                if (cosmeticFiltering && blockCookieBanners)
+                {
+                    sb.Append(",");
+                }
+                if (blockCookieBanners)
+                {
+                    sb.AppendLine(@"
       #onetrust-consent-sdk,
       #CybotCookiebotDialog,
+      #didomi-host,
+      .didomi-popup-backdrop,
       .cc-window,
       .cookie-banner,
+      .cookie-consent,
       #cookie-law-info-bar,
-      .qc-cmp2-container {
+      .qc-cmp2-container,
+      .iubenda-cs-container,
+      [id^='sp_message_container_']");
+                }
+                sb.AppendLine(@" {
         display: none !important;
         visibility: hidden !important;
         height: 0 !important;
@@ -642,8 +793,10 @@ namespace AegisBrowser
   } catch (e) {}");
             }
 
-            // Dedicated lightweight YouTube AdBlocker (runs only on youtube.com)
-            sb.AppendLine(@"
+            if (blockYouTubeAds)
+            {
+                // Dedicated lightweight YouTube AdBlocker (runs only on youtube.com)
+                sb.AppendLine(@"
   try {
     const host = (location.hostname || '').toLowerCase();
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
@@ -711,7 +864,7 @@ namespace AegisBrowser
       addYtCss();
       document.addEventListener('DOMContentLoaded', addYtCss, { once: true });
 
-      // 2. Deep recursive json-prune (matches uBlock Origin / Brave YouTube rules)
+      // 2. Depth-limited recursive json-prune (fixes missing hasAdKeys & avoids stack overflow)
       const AD_OBJECT_KEYS = [
         'adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams',
         'adBreakParams', 'ssapConfig', 'adThrottled', 'adSafetyReason', 'playerAdParams'
@@ -722,41 +875,72 @@ namespace AegisBrowser
       ];
       const isAdItem = (item) => {
         if (!item || typeof item !== 'object') return false;
-        return AD_RENDERER_KEYS.some(k => k in item);
+        for (let i = 0; i < AD_RENDERER_KEYS.length; i++) {
+          if (AD_RENDERER_KEYS[i] in item) return true;
+        }
+        return false;
+      };
+      const hasAdKeys = (obj) => {
+        if (!obj || typeof obj !== 'object') return false;
+        for (let i = 0; i < AD_OBJECT_KEYS.length; i++) {
+          if (AD_OBJECT_KEYS[i] in obj) return true;
+        }
+        if ('enforcementMessageViewModel' in obj) return true;
+        return true; // Deep ad slots can exist inside nested renderers
       };
 
-      const stripAdsObj = (obj) => {
-        if (!obj || typeof obj !== 'object') return obj;
+      const stripAdsObj = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || depth > 16) return false;
+        let changed = false;
 
         if (Array.isArray(obj)) {
           for (let i = obj.length - 1; i >= 0; i--) {
-            if (isAdItem(obj[i])) obj.splice(i, 1);
-            else stripAdsObj(obj[i]);
+            if (isAdItem(obj[i])) {
+              obj.splice(i, 1);
+              changed = true;
+            } else if (stripAdsObj(obj[i], depth + 1)) {
+              changed = true;
+            }
           }
         } else {
-          for (const k of AD_OBJECT_KEYS) {
-            if (k in obj) delete obj[k];
+          for (let i = 0; i < AD_OBJECT_KEYS.length; i++) {
+            const k = AD_OBJECT_KEYS[i];
+            if (k in obj) {
+              delete obj[k];
+              changed = true;
+            }
           }
-          if (obj.enforcementMessageViewModel) delete obj.enforcementMessageViewModel;
+          if ('enforcementMessageViewModel' in obj) {
+            delete obj.enforcementMessageViewModel;
+            changed = true;
+          }
           for (const k in obj) {
-            stripAdsObj(obj[k]);
+            if (Object.prototype.hasOwnProperty.call(obj, k)) {
+              const v = obj[k];
+              if (v && typeof v === 'object') {
+                if (stripAdsObj(v, depth + 1)) changed = true;
+              }
+            }
           }
         }
-        return obj;
+        return changed;
       };
 
-      // Intercept responses more safely
       const origJsonParse = JSON.parse;
-      JSON.parse = function(text) {
+      JSON.parse = function() {
         const res = origJsonParse.apply(this, arguments);
-        if (typeof res === 'object' && res !== null) stripAdsObj(res);
+        if (typeof res === 'object' && res !== null) {
+          try { stripAdsObj(res, 0); } catch(_) {}
+        }
         return res;
       };
 
       const origRespJson = Response.prototype.json;
       Response.prototype.json = async function() {
         const data = await origRespJson.apply(this, arguments);
-        if (hasAdKeys(data)) return stripAdsObj(data, 0);
+        try {
+          if (hasAdKeys(data)) stripAdsObj(data, 0);
+        } catch(_) {}
         return data;
       };
 
@@ -766,8 +950,7 @@ namespace AegisBrowser
         if (txt && (txt.includes('adPlacements') || txt.includes('playerAds') || txt.includes('adSlots') || txt.includes('adSlotRenderer') || txt.includes('enforcementMessageViewModel'))) {
           try {
             const parsed = origJsonParse(txt);
-            stripAdsObj(parsed, 0);
-            return JSON.stringify(parsed);
+            if (stripAdsObj(parsed, 0)) return JSON.stringify(parsed);
           } catch(_) {}
         }
         return txt;
@@ -790,8 +973,7 @@ namespace AegisBrowser
               if (this.readyState === 4 && this.__aegisUrl && YT_API_RE.test(this.__aegisUrl)) {
                 try {
                   const parsed = origJsonParse(txt);
-                  stripAdsObj(parsed, 0);
-                  return JSON.stringify(parsed);
+                  if (stripAdsObj(parsed, 0)) return JSON.stringify(parsed);
                 } catch(_) {}
               }
               return txt;
@@ -808,11 +990,11 @@ namespace AegisBrowser
                 if (typeof val === 'string') {
                   try {
                     const parsed = origJsonParse(val);
-                    stripAdsObj(parsed, 0);
-                    return JSON.stringify(parsed);
+                    if (stripAdsObj(parsed, 0)) return JSON.stringify(parsed);
                   } catch(_) {}
                 } else if (val && typeof val === 'object' && hasAdKeys(val)) {
-                  return stripAdsObj(val, 0);
+                  stripAdsObj(val, 0);
+                  return val;
                 }
               }
               return val;
@@ -834,26 +1016,28 @@ namespace AegisBrowser
               const clone = res.clone();
               const rawTxt = await origRespText.call(clone);
               const data = origJsonParse(rawTxt);
-              stripAdsObj(data, 0);
-              const cleanHeaders = new Headers(res.headers);
-              cleanHeaders.delete('content-encoding');
-              cleanHeaders.delete('content-length');
-              cleanHeaders.set('content-type', 'application/json; charset=utf-8');
-              return new Response(JSON.stringify(data), {
-                status: res.status,
-                statusText: res.statusText,
-                headers: cleanHeaders
-              });
+              if (stripAdsObj(data, 0)) {
+                const cleanHeaders = new Headers(res.headers);
+                cleanHeaders.delete('content-encoding');
+                cleanHeaders.delete('content-length');
+                cleanHeaders.set('content-type', 'application/json; charset=utf-8');
+                return new Response(JSON.stringify(data), {
+                  status: res.status,
+                  statusText: res.statusText,
+                  headers: cleanHeaders
+                });
+              }
             }
           } catch(_) {}
           return res;
         };
       }
 
-      // 3. Instant MutationObserver + fast skip/fast-forward fallback for any SSAI/mid-roll ad
+      // 3. Throttled MutationObserver + lightweight fallback for any SSAI/mid-roll ad
       let wasMutedByShield = false;
       let prevRateBeforeAd = 1;
       let rateChangedByShield = false;
+      let scheduled = false;
       const skipSelectors = [
         '.ytp-skip-ad-button',
         '.ytp-ad-skip-button',
@@ -869,23 +1053,27 @@ namespace AegisBrowser
         '.html5-video-player button[aria-label*=""Skip""]'
       ];
       const handleYtAds = () => {
+        scheduled = false;
         try {
-          const cards = document.querySelectorAll('ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer');
-          for (let i = 0; i < cards.length; i++) {
-            const text = cards[i].textContent || '';
-            if (text.indexOf('Sponsorizzato') >= 0 || text.indexOf('Sponsored') >= 0) cards[i].remove();
+          // Remove only genuine ad slot renderers (never videos whose title mentions 'Sponsored')
+          const adSlots = document.querySelectorAll('ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-video-renderer, ytd-display-ad-renderer');
+          for (let i = 0; i < adSlots.length; i++) {
+            const container = adSlots[i].closest('ytd-rich-item-renderer') || adSlots[i];
+            if (container && container.parentNode) container.remove();
           }
+
           const player = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting') || document.querySelector('#movie_player, .html5-video-player');
-          const videos = player ? player.querySelectorAll('video') : document.querySelectorAll('video');
-          const video = (player && player.querySelector('video.html5-main-video')) || (videos.length > 0 ? videos[0] : null);
+          const video = (player && player.querySelector('video.html5-main-video')) || (player ? player.querySelector('video') : null);
           const isAd = (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
                        !!document.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-preview-container, .ytp-ad-duration-remaining');
 
-          for (let i = 0; i < skipSelectors.length; i++) {
-            const btn = document.querySelector(skipSelectors[i]);
-            if (btn) {
-              try { btn.click(); } catch(_) {}
-              try { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch(_) {}
+          if (isAd) {
+            for (let i = 0; i < skipSelectors.length; i++) {
+              const btn = document.querySelector(skipSelectors[i]);
+              if (btn) {
+                try { btn.click(); } catch(_) {}
+                try { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch(_) {}
+              }
             }
           }
 
@@ -929,9 +1117,22 @@ namespace AegisBrowser
         } catch(_) {}
       };
 
-      setInterval(handleYtAds, 300);
+      const scheduleHandle = () => {
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(handleYtAds, 120);
+      };
+
+      const startObserver = () => {
+        if (!document.documentElement) return;
+        const mo = new MutationObserver(scheduleHandle);
+        mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      };
+      startObserver();
+      setInterval(handleYtAds, 1200);
     }
   } catch (e) {}");
+            }
 
             sb.AppendLine("})();");
             return sb.ToString();

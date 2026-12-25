@@ -127,12 +127,14 @@ namespace AegisBrowser
                     {
                         // Adblock Plus / OISD format: ||example.com^ or ||example.com^$options
                         string body = line.Substring(2);
+                        bool thirdPartyOnly = false;
                         int dollar = body.IndexOf('$');
                         if (dollar >= 0)
                         {
                             string opts = body.Substring(dollar + 1).ToLowerInvariant();
                             // Skip site-specific rules to avoid over-blocking
                             if (opts.Contains("domain=")) continue;
+                            if (opts.Contains("third-party") || opts.Contains("3p")) thirdPartyOnly = true;
                             body = body.Substring(0, dollar);
                         }
                         int caret = body.IndexOf('^');
@@ -142,7 +144,7 @@ namespace AegisBrowser
                             // cover tracker endpoints without a large rule interpreter.
                             if (caret < body.Length - 1)
                             {
-                                if (body[caret + 1] == '/' && !body.Contains("*") && !body.Contains("$"))
+                                if (body[caret + 1] == '/' && !body.Contains("*") && !body.Contains("$") && !thirdPartyOnly)
                                 {
                                     string host = body.Substring(0, caret);
                                     if (host.Contains(".") && !host.Contains("/"))
@@ -155,7 +157,12 @@ namespace AegisBrowser
                             body = body.Substring(0, caret);
                         }
                         if (body.Contains("/") || body.Contains("*")) continue;
-                        domain = body;
+                        domain = body.Trim().TrimEnd('.').ToLowerInvariant();
+                        if (domain.Length < 4 || domain.Length > 120) continue;
+                        if (domain == "localhost" || domain == "localhost.localdomain" || domain == "broadcasthost") continue;
+                        if (!domain.Contains(".") || domain.Contains("/") || domain.Contains(" ") || domain.Contains("*") || domain.Contains("$") || domain.Contains("^")) continue;
+                        if (output.Add(thirdPartyOnly ? ("||" + domain + "^$third-party") : domain)) added++;
+                        continue;
                     }
 
                     domain = domain.Trim().TrimEnd('.').ToLowerInvariant();

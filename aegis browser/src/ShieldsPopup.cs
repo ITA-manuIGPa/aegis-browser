@@ -30,7 +30,7 @@ namespace AegisBrowser
             StartPosition = FormStartPosition.Manual;
             BackColor = Bg;
             ForeColor = TextCol;
-            Size = new Size(320, 486);
+            Size = new Size(320, 560);
             ShowInTaskbar = false;
             TopMost = true;
 
@@ -125,10 +125,30 @@ namespace AegisBrowser
             body.Controls.Add(chkFp);
             y += 25;
 
-            CheckBox chkCosmetic = MakeToggle("Nascondi spazi pubblicitari e cookie", store.Settings.CosmeticFiltering, 14, y);
+            CheckBox chkCosmetic = MakeToggle("Nascondi spazi pubblicitari", store.Settings.CosmeticFiltering, 14, y);
             chkCosmetic.CheckedChanged += (s, e) => { store.Settings.CosmeticFiltering = chkCosmetic.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };
             body.Controls.Add(chkCosmetic);
-            y += 25;
+            y += 24;
+
+            CheckBox chkCookie = MakeToggle("Nascondi banner cookie", store.Settings.BlockCookieBanners, 14, y);
+            chkCookie.CheckedChanged += (s, e) => { store.Settings.BlockCookieBanners = chkCookie.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };
+            body.Controls.Add(chkCookie);
+            y += 24;
+
+            CheckBox chkYt = MakeToggle("Blocco pubblicità YouTube", store.Settings.BlockYouTubeAds, 14, y);
+            chkYt.CheckedChanged += (s, e) => { store.Settings.BlockYouTubeAds = chkYt.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };
+            body.Controls.Add(chkYt);
+            y += 24;
+
+            CheckBox chkAggr = MakeToggle("Modalità AdBlock aggressiva", store.Settings.AggressiveAdBlock, 14, y);
+            chkAggr.CheckedChanged += (s, e) => { store.Settings.AggressiveAdBlock = chkAggr.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };
+            body.Controls.Add(chkAggr);
+            y += 24;
+
+            CheckBox chkDark = MakeToggle("Modalità scura automatica siti", store.Settings.AutoDarkMode, 14, y);
+            chkDark.CheckedChanged += (s, e) => { store.Settings.AutoDarkMode = chkDark.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };
+            body.Controls.Add(chkDark);
+            y += 24;
 
             CheckBox chkParams = MakeToggle("Rimuovi parametri di tracciamento URL", store.Settings.StripTrackingParams, 14, y);
             chkParams.CheckedChanged += (s, e) => { store.Settings.StripTrackingParams = chkParams.Checked; store.SaveSettings(); if (SettingsChanged != null) SettingsChanged(); };

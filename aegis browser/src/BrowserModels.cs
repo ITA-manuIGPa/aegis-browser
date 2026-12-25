@@ -14,6 +14,12 @@ namespace AegisBrowser
         public bool HttpsUpgrade { get; set; }
         public bool AntiFingerprint { get; set; }
         public bool CosmeticFiltering { get; set; }
+        public bool BlockCookieBanners { get; set; }
+        public bool BlockYouTubeAds { get; set; }
+        public bool BlockTrackerHeuristics { get; set; }
+        public bool SendGpcDntHeaders { get; set; }
+        public bool AggressiveAdBlock { get; set; }
+        public bool AutoDarkMode { get; set; }
         public bool StripTrackingParams { get; set; }
         public bool StripCrossOriginReferer { get; set; }
         public bool BlockPopups { get; set; }
@@ -22,13 +28,18 @@ namespace AegisBrowser
         public bool AutoSleepTabs { get; set; }
         public int AutoSleepMinutes { get; set; }
         public bool AggressiveLowRamMode { get; set; }
+        public bool SleepNewTabs { get; set; }
         public bool RestoreSessionOnStartup { get; set; }
         public bool ClearDataOnExit { get; set; }
         public bool AutoUpdateFilters { get; set; }
         public string LastFilterUpdateUtc { get; set; }
         public bool ShowBookmarksBar { get; set; }
+        public bool ShowStatusBar { get; set; }
+        public string HomePageUrl { get; set; }
+        public string ThemePreset { get; set; }
         public string AccentColorHex { get; set; }
         public string WallpaperFileName { get; set; }
+        public int WallpaperDimPercent { get; set; }
         public bool ShowNewTabClock { get; set; }
         public bool ShowNewTabStats { get; set; }
         public bool ShowNewTabShortcuts { get; set; }
@@ -44,21 +55,32 @@ namespace AegisBrowser
             HttpsUpgrade = true;
             AntiFingerprint = true;
             CosmeticFiltering = true;
+            BlockCookieBanners = true;
+            BlockYouTubeAds = true;
+            BlockTrackerHeuristics = true;
+            SendGpcDntHeaders = true;
+            AggressiveAdBlock = false;
+            AutoDarkMode = false; // Default OFF to avoid breaking sites with invert filter
             StripTrackingParams = true;
             StripCrossOriginReferer = true;
             BlockPopups = true;
             BlockDangerousDownloads = true;
             PhishingWarning = true;
             AutoSleepTabs = true;
-            AutoSleepMinutes = 3;
+            AutoSleepMinutes = 2;
             AggressiveLowRamMode = false; // Default OFF for stronger Site Isolation
+            SleepNewTabs = true;
             RestoreSessionOnStartup = false;
             ClearDataOnExit = false;
             AutoUpdateFilters = true;
             LastFilterUpdateUtc = "";
             ShowBookmarksBar = true;
+            ShowStatusBar = true;
+            HomePageUrl = "aegis://newtab";
+            ThemePreset = "Midnight";
             AccentColorHex = "#FB542B";
             WallpaperFileName = "";
+            WallpaperDimPercent = 35;
             ShowNewTabClock = true;
             ShowNewTabStats = true;
             ShowNewTabShortcuts = true;
@@ -219,6 +241,9 @@ namespace AegisBrowser
             catch { }
         }
 
+        private bool _historyDirty;
+        private readonly object _saveLock = new object();
+
         public void LoadAll()
         {
             Settings = LoadPlain("settings.json", () => new BrowserSettings());
@@ -228,6 +253,13 @@ namespace AegisBrowser
                 Settings.SitePermissions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (string.IsNullOrWhiteSpace(Settings.AccentColorHex))
                 Settings.AccentColorHex = "#FB542B";
+            if (string.IsNullOrWhiteSpace(Settings.ThemePreset))
+                Settings.ThemePreset = "Midnight";
+            if (string.IsNullOrWhiteSpace(Settings.HomePageUrl))
+                Settings.HomePageUrl = "aegis://newtab";
+            if (Settings.WallpaperDimPercent < 0 || Settings.WallpaperDimPercent > 85)
+                Settings.WallpaperDimPercent = 35;
+            if (Settings.AutoSleepMinutes < 1) Settings.AutoSleepMinutes = 2;
             if (Settings.NewTabShortcuts == null || Settings.NewTabShortcuts.Count == 0)
             {
                 Settings.NewTabShortcuts = new List<BookmarkItem>
@@ -284,6 +316,17 @@ namespace AegisBrowser
                 !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 return;
 
+            // Avoid duplicate consecutive entries on SPA reloads or redirects
+            if (History.Count > 0 && string.Equals(History[0].Url, url, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(title) && History[0].Title != title)
+                {
+                    History[0].Title = title;
+                    _historyDirty = true;
+                }
+                return;
+            }
+
             History.Insert(0, new HistoryItem
             {
                 Title = string.IsNullOrWhiteSpace(title) ? url : title,
@@ -292,13 +335,27 @@ namespace AegisBrowser
             });
             if (History.Count > 500)
                 History.RemoveRange(500, History.Count - 500);
-            SaveEncrypted("history.dat", History);
+            _historyDirty = true;
+        }
+
+        public void FlushHistoryIfDirty()
+        {
+            if (!_historyDirty) return;
+            _historyDirty = false;
+            lock (_saveLock)
+            {
+                SaveEncrypted("history.dat", History);
+            }
         }
 
         public void ClearHistory()
         {
             History.Clear();
-            SaveEncrypted("history.dat", History);
+            _historyDirty = false;
+            lock (_saveLock)
+            {
+                SaveEncrypted("history.dat", History);
+            }
         }
 
         public void ClearSession()

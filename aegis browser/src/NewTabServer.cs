@@ -28,7 +28,11 @@ namespace AegisBrowser
             string bgCss = hasWall
                 ? "url('https://aegis.local/" + Uri.EscapeDataString(wallName) + "')"
                 : "radial-gradient(circle at 20% 15%, #1e1830 0%, #0b0d14 48%, #090b10 100%)";
-            string scrimCss = "transparent";
+            int dimPct = Math.Max(0, Math.Min(85, store.Settings.WallpaperDimPercent));
+            double dimAlpha = dimPct / 100.0;
+            string scrimCss = hasWall && dimPct > 0
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "rgba(8, 10, 16, {0:0.00})", dimAlpha)
+                : "transparent";
 
             StringBuilder scHtml = new StringBuilder();
             if (store.Settings.NewTabShortcuts != null)
